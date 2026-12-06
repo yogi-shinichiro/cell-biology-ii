@@ -1,0 +1,84 @@
+アクトミオシン糸の収縮解析（Python 3.10以上・Google Colab向け）
+
+1. https://colab.research.google.com/ で新規ノートブックを開き、以下を実行。
+
+!pip -q install opencv-python-headless numpy pandas matplotlib scikit-image
+from google.colab import files
+files.upload()
+
+アップロードで actomyosin_analyzer.py と MP4 動画を選択する。
+
+2. まずプレビューを作成。
+
+!python actomyosin_analyzer.py --video "GTP 25u ATP 500u.mp4" --preview-only
+from IPython.display import display, Image
+display(Image(filename="actomyosin_output/preview_frame.jpg"))
+
+別の時刻の画像を見る場合は --preview-sec 30 のように追加する。
+座標原点は左上。Xは右方向、Yは下方向。ROI指定は X Y 幅 高さ。
+動画全体を通して対象の糸1本が入り、シャーレの縁や他の糸が入らない範囲を選ぶ。
+
+3. 解析（下記座標・時刻は説明用の仮の値。実際の動画に合わせて変更）。
+
+!python actomyosin_analyzer.py --video "GTP 25u ATP 500u.mp4" --roi 100 200 300 600 --baseline-sec 25 --atp-sec 30 --interval 5
+
+--baseline-sec：L0にするフレームの動画内時刻（秒）。ATP添加前で糸が明瞭な時点。
+--atp-sec：ATP添加の動画内時刻（秒）。基準時刻以降を指定。
+初期フレームからの変化だけなら両方0にできるが、添加前からの収縮とは区別する。
+ファイル名からGTP/ATPの添加順序・時刻や濃度は判定できない。
+
+背景より明るい糸： --polarity bright
+背景より暗い糸： --polarity dark（既定）
+二値化の手動調整： --threshold 8（例）。省略時は各画像で大津法。
+この閾値は生の明るさではなく、背景補正後の強度（0～255）。
+糸の太さより十分大きい背景補正カーネル： --background-size 31（奇数）
+小さな対象も残す： --min-area 10（既定30画素）
+追跡移動の上限： --max-move-px 80（サンプル間の重心移動、画素）
+長さをmmに校正： --units-per-pixel 0.01 --unit mm（実測校正値に置換）
+検出確認の短い試行は --interval 30 のようにしてもよい。
+
+4. 出力を確認。
+
+actomyosin_output/preview_frame.jpg：座標とROI
+actomyosin_output/checks/mask_*.png：抽出した成分（白）
+actomyosin_output/checks/overlay_*.png：測定した中心線（赤）
+actomyosin_output/actomyosin_results.csv：Excelで開けるUTF-8 BOM付きCSV
+actomyosin_output/contraction_plot.png：長さ・収縮率・収縮速度
+actomyosin_output/settings.json：動画情報と実行条件
+
+出力全体をダウンロード：
+import shutil
+shutil.make_archive("actomyosin_output", "zip", "actomyosin_output")
+files.download("actomyosin_output.zip")
+
+測定・判定の意味
+
+収縮率[%] = (L0 - Lt) / L0 × 100。負の値は見かけの伸長。
+収縮速度 = -(Lt - Lprev) / (t - tprev)。正が短縮。隣接サンプル間の平均速度。
+斜め方向の画素間隔には√2を使って中心線の辺を合計する。
+長さは端点画素の中心間の推定値。画素化・細線化の影響があり、向きでも誤差が変わる。
+全長を中心線で見積もるため、端点間の直線距離とは異なる。
+時間はフレーム番号÷FPS。可変フレームレートでは時刻誤差が生じ得る。
+手ぶれ補正・遠近補正・3D形状復元は行わない。撮影倍率を一定にする。
+
+status=ok：自動チェックを通過。ただし正しい糸かは画像での確認が必要。
+no_detection：成分なし。
+ambiguous_candidates：同程度の大きさ、または追跡距離が近い候補が複数。
+branched_skeleton：分岐あり。交差やノイズの可能性。
+closed_or_ambiguous_skeleton：輪・自己接触などで両端を確定できない。
+touches_roi_border：対象がROI端に接触。切れている可能性。
+tracking_jump：前の有効検出から離れ過ぎている。
+degenerate_skeleton：細線が短過ぎる等。
+
+ok以外は長さを欠損にする。欠損を0や前回値で埋めない。
+基準フレームが失敗した場合、収縮率と速度は全て空欄。
+追跡は最初に最大の成分、その後は最後の有効重心に最も近い成分を選ぶ簡易方式。
+分断された糸を自動的につなげず、分岐や輪の長さを無理に推定しない。
+一部だけ切れた糸や別の対象でもokになる場合がある。全オーバーレイを必ず確認する。
+絡まり、厚み変化、焦点ずれ、画面外への移動は収縮と区別できない。
+検出が不安定な場合はROI・極性・閾値を調整し、手動トレースと比較する。
+細線化はscikit-image skeletonizeを使用：
+https://scikit-image.org/docs/stable/auto_examples/edges/plot_skeleton.html
+
+同じ出力フォルダーで再実行すると同名ファイルは上書きされる。
+条件を比較するときは --output run02 のように別名にする。
